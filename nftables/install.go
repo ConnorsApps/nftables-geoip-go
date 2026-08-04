@@ -150,3 +150,23 @@ func CountMapEntries(path string) (int, error) {
 	}
 	return bytes.Count(data, []byte(" : $")), nil
 }
+
+// CountSetElements counts the elements in a rendered set file. generateSetFile is the
+// only thing that indents a line with two tabs in these files, so that prefix is the
+// marker. A missing file counts as zero.
+func CountSetElements(path string) (int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	count := 0
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		if bytes.HasPrefix(line, []byte("\t\t")) {
+			count++
+		}
+	}
+	return count, nil
+}

@@ -14,11 +14,12 @@ type flags struct {
 	countries                  string
 	providers                  string
 	allowedDatacenterProviders string
+	cidrSets                   string
 	skipValidate               bool
-	nftablesConf string
-	includeDir   string
-	logLevel     string
-	logFormat    string
+	nftablesConf               string
+	includeDir                 string
+	logLevel                   string
+	logFormat                  string
 }
 
 const defaultCountries = "us,de,fr,ch,es,it,gr,gb,se,no,fi,ca,dk,is,pl,pt"
@@ -37,6 +38,8 @@ func newFlagSet() *flags {
 		"comma-separated datacenter providers: aws,gcp,digitalocean,azure | all | none [GEOIP_PROVIDERS]")
 	fs.StringVar(&fs.allowedDatacenterProviders, "allowed-datacenter-providers", env("GEOIP_ALLOWED_DATACENTER_PROVIDERS", "gcp"),
 		"comma-separated datacenter providers that get an individually-allowed mark instead of the generic blocked mark (0xdead) [GEOIP_ALLOWED_DATACENTER_PROVIDERS]")
+	fs.StringVar(&fs.cidrSets, "cidr-sets", env("GEOIP_CIDR_SETS", "none"),
+		"comma-separated CIDR sets to render as plain nft sets: cloudflare | all | none [GEOIP_CIDR_SETS]")
 	fs.BoolVar(&fs.skipValidate, "skip-validate", envBool("GEOIP_SKIP_VALIDATE", true),
 		"skip the `nft -c` validation and reload (for machines without nftables) [GEOIP_SKIP_VALIDATE]")
 	fs.StringVar(&fs.nftablesConf, "nftables-conf", env("GEOIP_NFTABLES_CONF", ""),

@@ -140,6 +140,68 @@ func mergeDatacenterBlocks(blocks []datacenter.Block) []dcRangeElem {
 	return out
 }
 
+// prefixRange is a contiguous span of addresses produced by merging one or more
+// adjacent prefixes from the same cidrset.Set. CIDR is set when the span came from
+// exactly one input prefix, so the renderer can keep printing it as a CIDR.
+type prefixRange struct {
+	From, To netip.Addr
+	CIDR     netip.Prefix
+}
+
+// Single reports whether this range came from exactly one input prefix.
+func (r prefixRange) Single() bool { return r.CIDR.IsValid() }
+
+// CountMergedPrefixes reports how many nft set elements generateSetFile would render
+// for prefixes after merging. Callers comparing a new element count against a
+// previously installed file (e.g. a regression guard) must use this rather than
+// len(prefixes), since merging changes the count independently of the input size.
+func CountMergedPrefixes(prefixes []netip.Prefix) int {
+	return len(mergePrefixes(prefixes))
+}
+
+// mergePrefixes sorts prefixes and coalesces contiguous runs into single ranges — the
+// same element-count reduction mergeBlocks does for country maps. Unlike those, a set
+// carries no per-element attribute to match on, so any two touching prefixes merge.
+func mergePrefixes(prefixes []netip.Prefix) []prefixRange {
+	if len(prefixes) == 0 {
+		return nil
+	}
+
+	sorted := make([]netip.Prefix, len(prefixes))
+	copy(sorted, prefixes)
+	sort.Slice(sorted, func(i, j int) bool {
+		ai, aj := sorted[i].Addr(), sorted[j].Addr()
+		if ai != aj {
+			return ai.Less(aj)
+		}
+		return sorted[i].Bits() < sorted[j].Bits()
+	})
+
+	out := make([]prefixRange, 0, len(sorted))
+	cur := prefixRange{From: sorted[0].Addr(), To: lastAddr(sorted[0]), CIDR: sorted[0]}
+
+	for _, p := range sorted[1:] {
+		from, to := p.Addr(), lastAddr(p)
+
+		// Already covered by the span in hand (Aggregate should have removed these,
+		// but a caller can render an unaggregated set).
+		if !cur.To.Less(to) {
+			continue
+		}
+		if cur.To.Next() == from {
+			cur.To = to
+			cur.CIDR = netip.Prefix{} // no longer a single prefix, range syntax required
+			continue
+		}
+
+		out = append(out, cur)
+		cur = prefixRange{From: from, To: to, CIDR: p}
+	}
+	out = append(out, cur)
+
+	return out
+}
+
 // lastAddr returns the final address covered by prefix.
 func lastAddr(prefix netip.Prefix) netip.Addr {
 	addr := prefix.Addr()

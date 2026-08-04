@@ -5,10 +5,12 @@ package nftables
 import (
 	"bytes"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
 
+	"github.com/ConnorsApps/nftables-geoip-go/cidrset"
 	"github.com/ConnorsApps/nftables-geoip-go/country"
 	"github.com/ConnorsApps/nftables-geoip-go/datacenter"
 )
@@ -25,6 +27,10 @@ type Input struct {
 	// datacenter.Block.Provider) that get their own mark in the rendered datacenter
 	// maps. Datacenter blocks for any other provider render with datacenter.BlockedMark.
 	AllowedDatacenterProviders map[string]bool
+	// Sets are plain membership sets, rendered one file per address family: a set named
+	// "cloudflare" produces cloudflare-ipv4.nft holding `set cloudflare4` and
+	// cloudflare-ipv6.nft holding `set cloudflare6`.
+	Sets []cidrset.Set
 }
 
 // Render writes all .nft files into dir.
@@ -43,6 +49,16 @@ func Render(dir string, in Input) error {
 	}
 	if err := generateDatacenterMap(dir, "datacenter-ipv6.nft", "datacenter6", "ipv6_addr", in.DatacenterV6, in.AllowedDatacenterProviders); err != nil {
 		return fmt.Errorf("datacenter-ipv6.nft: %w", err)
+	}
+	for _, s := range in.Sets {
+		v4Name := s.Name + "-ipv4.nft"
+		if err := generateSetFile(dir, v4Name, s.Name+"4", "ipv4_addr", s.V4); err != nil {
+			return fmt.Errorf("%s: %w", v4Name, err)
+		}
+		v6Name := s.Name + "-ipv6.nft"
+		if err := generateSetFile(dir, v6Name, s.Name+"6", "ipv6_addr", s.V6); err != nil {
+			return fmt.Errorf("%s: %w", v6Name, err)
+		}
 	}
 	return nil
 }
@@ -177,6 +193,42 @@ func generateMapFile(dir, filename, mapName, addrType string, blocks []country.B
 			fmt.Fprintf(&elems, "\t\t%s : $%s", r.CIDR, r.Alpha2)
 		} else {
 			fmt.Fprintf(&elems, "\t\t%s-%s : $%s", r.From, r.To, r.Alpha2)
+		}
+	}
+	if elems.Len() > 0 {
+		buf.WriteString("\telements = {\n")
+		buf.Write(elems.Bytes())
+		buf.WriteString("\n\t}\n")
+	}
+	buf.WriteString("}\n")
+
+	return os.WriteFile(filepath.Join(dir, filename), buf.Bytes(), 0644)
+}
+
+// generateSetFile writes a plain membership set — no mark, no data type — for the
+// address family in prefixes. An empty set still renders (as a bare declaration): an
+// nft rule referencing a set that does not exist is a load-time error, so dropping the
+// file entirely would break the whole ruleset rather than just this one match. It is
+// the caller's job to refuse to install an unintentionally empty set; see the
+// empty-set guard in geoip's sanity checks for why that matters.
+func generateSetFile(dir, filename, setName, addrType string, prefixes []netip.Prefix) error {
+	var buf bytes.Buffer
+	fmt.Fprintf(&buf, "set %s {\n", setName)
+	fmt.Fprintf(&buf, "\ttype %s\n", addrType)
+	buf.WriteString("\tflags interval\n")
+
+	// An empty `elements = { }` block is invalid nft syntax, so emit only the
+	// declaration when there is nothing to put in it.
+	merged := mergePrefixes(prefixes)
+	var elems bytes.Buffer
+	for i, r := range merged {
+		if i > 0 {
+			elems.WriteString(",\n")
+		}
+		if r.Single() {
+			fmt.Fprintf(&elems, "\t\t%s", r.CIDR)
+		} else {
+			fmt.Fprintf(&elems, "\t\t%s-%s", r.From, r.To)
 		}
 	}
 	if elems.Len() > 0 {

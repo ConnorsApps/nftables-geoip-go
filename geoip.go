@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ConnorsApps/nftables-geoip-go/cidrset"
 	"github.com/ConnorsApps/nftables-geoip-go/country"
 	"github.com/ConnorsApps/nftables-geoip-go/datacenter"
 	"github.com/ConnorsApps/nftables-geoip-go/maxmind"
@@ -59,6 +60,14 @@ type Config struct {
 	// "gcp") whose CIDRs get their own mark instead of the generic blocked-datacenter
 	// mark. default: none (every datacenter provider is blocked).
 	AllowedDatacenterProviders []string
+	// CIDRSets selects published CIDR lists to render as plain nftables membership
+	// sets, e.g. cidrset.Cloudflare{} for cloudflare-ipv4.nft / cloudflare-ipv6.nft.
+	// default: none.
+	//
+	// Deliberately not defaulted to anything: each configured source becomes a hard
+	// dependency of every sync (a source that returns nothing aborts the sync rather
+	// than installing an empty set), so opting in is the caller's decision.
+	CIDRSets []cidrset.Source
 	// SyncInterval is how often Run repeats after the initial sync. default: 7 days.
 	SyncInterval time.Duration
 }
@@ -168,6 +177,11 @@ func (s *Syncer) doSync(ctx context.Context) error {
 	}
 	s.log.Info("geoip: datacenter fetched", "dc_v4", len(dcV4), "dc_v6", len(dcV6))
 
+	cidrSets, setErrs := cidrset.Fetch(ctx, s.client, s.cfg.CIDRSets, s.startSpan)
+	for _, e := range setErrs {
+		s.log.Warn("geoip: cidr set fetch failed (sanity check will reject the sync)", "error", e)
+	}
+
 	v4Interesting := countInteresting(mm.V4, s.trustedAlpha2)
 	v6Interesting := countInteresting(mm.V6, s.trustedAlpha2)
 
@@ -185,9 +199,24 @@ func (s *Syncer) doSync(ctx context.Context) error {
 		datacenterByProvider[b.Provider]++
 	}
 
+	// Seeded at zero for every *configured* source, not just the ones that came back,
+	// so a source whose fetch failed outright is caught by the same empty-set guard as
+	// one that returned successfully but empty.
+	cidrSetCounts := make(map[string]cidrSetCount, len(s.cfg.CIDRSets))
+	for _, src := range s.cfg.CIDRSets {
+		cidrSetCounts[src.Name()] = cidrSetCount{}
+	}
+	for _, set := range cidrSets {
+		cidrSetCounts[set.Name] = cidrSetCount{
+			v4: nftables.CountMergedPrefixes(set.V4),
+			v6: nftables.CountMergedPrefixes(set.V6),
+		}
+	}
+
 	if err := runSanityChecks(
 		s.cfg.OutputDir,
 		datacenterByProvider,
+		cidrSetCounts,
 		v4Interesting, v6Interesting,
 		s.trustedAlpha2,
 		mm.V4, mm.V6,
@@ -214,6 +243,7 @@ func (s *Syncer) doSync(ctx context.Context) error {
 		DatacenterV4:               dcV4,
 		DatacenterV6:               dcV6,
 		AllowedDatacenterProviders: s.allowedDatacenterProviders,
+		Sets:                       cidrSets,
 	}); err != nil {
 		return fmt.Errorf("generate files: %w", err)
 	}

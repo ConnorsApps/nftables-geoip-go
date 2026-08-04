@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	geoip "github.com/ConnorsApps/nftables-geoip-go"
+	"github.com/ConnorsApps/nftables-geoip-go/cidrset"
 	"github.com/ConnorsApps/nftables-geoip-go/datacenter"
 )
 
@@ -46,6 +47,11 @@ func run() error {
 		return err
 	}
 
+	cidrSets, err := selectCIDRSets(fs.cidrSets)
+	if err != nil {
+		return err
+	}
+
 	if err := os.MkdirAll(fs.out, 0o755); err != nil {
 		return fmt.Errorf("create output directory %q: %w", fs.out, err)
 	}
@@ -58,6 +64,7 @@ func run() error {
 		Logger:                     logger,
 		Providers:                  providers,
 		AllowedDatacenterProviders: splitCSV(fs.allowedDatacenterProviders),
+		CIDRSets:                   cidrSets,
 		NFTablesConfPath:           fs.nftablesConf,
 		IncludeDir:                 fs.includeDir,
 	}
@@ -92,6 +99,31 @@ func selectProviders(spec string) ([]datacenter.Provider, error) {
 			return nil, fmt.Errorf("unknown provider %q (valid: aws, gcp, digitalocean, azure, all, none)", name)
 		}
 		out = append(out, p)
+	}
+	return out, nil
+}
+
+// selectCIDRSets maps a comma-separated list of set sources to sources. Empty (or
+// "none") returns nothing: unlike datacenter providers, these are opt-in, because each
+// one becomes a hard dependency of every sync.
+func selectCIDRSets(spec string) ([]cidrset.Source, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" || spec == "none" {
+		return nil, nil
+	}
+	byName := map[string]cidrset.Source{
+		"cloudflare": cidrset.Cloudflare{},
+	}
+	if spec == "all" {
+		return []cidrset.Source{cidrset.Cloudflare{}}, nil
+	}
+	var out []cidrset.Source
+	for _, name := range splitCSV(spec) {
+		s, ok := byName[strings.ToLower(name)]
+		if !ok {
+			return nil, fmt.Errorf("unknown cidr set %q (valid: cloudflare, all, none)", name)
+		}
+		out = append(out, s)
 	}
 	return out, nil
 }

@@ -214,3 +214,75 @@ func TestGenerateDefFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateSetFile(t *testing.T) {
+	dir := t.TempDir()
+	prefixes := []netip.Prefix{
+		netip.MustParsePrefix("103.21.244.0/22"),
+		netip.MustParsePrefix("173.245.48.0/20"),
+	}
+	if err := generateSetFile(dir, "cloudflare-ipv4.nft", "cloudflare4", "ipv4_addr", prefixes); err != nil {
+		t.Fatalf("generateSetFile: %v", err)
+	}
+	got := readGen(t, dir, "cloudflare-ipv4.nft")
+
+	for _, want := range []string{
+		"set cloudflare4 {",
+		"type ipv4_addr",
+		"flags interval",
+		"103.21.244.0/22",
+		"173.245.48.0/20",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output missing %q:\n%s", want, got)
+		}
+	}
+	// A set carries no mark, so nothing may render a map-style ` : $` value.
+	if strings.Contains(got, " : $") {
+		t.Errorf("set file should not contain map values:\n%s", got)
+	}
+}
+
+// An empty set must still declare itself: a rule referencing a set that does not exist
+// is a load-time error, so omitting the file would break the entire ruleset rather than
+// just this match. It must not emit `elements = { }`, which is invalid nft syntax.
+func TestGenerateSetFile_EmptyStillDeclares(t *testing.T) {
+	dir := t.TempDir()
+	if err := generateSetFile(dir, "cloudflare-ipv6.nft", "cloudflare6", "ipv6_addr", nil); err != nil {
+		t.Fatalf("generateSetFile: %v", err)
+	}
+	got := readGen(t, dir, "cloudflare-ipv6.nft")
+	if !strings.Contains(got, "set cloudflare6 {") {
+		t.Errorf("empty set must still be declared:\n%s", got)
+	}
+	if strings.Contains(got, "elements") {
+		t.Errorf("empty set must not emit an elements block:\n%s", got)
+	}
+}
+
+// Contiguous prefixes collapse into one range element, the same reduction the country
+// maps get. 10.0.0.0/24 and 10.0.1.0/24 touch, so they become a single 10.0.0.0-10.0.1.255.
+func TestGenerateSetFile_MergesContiguous(t *testing.T) {
+	dir := t.TempDir()
+	prefixes := []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/24"),
+		netip.MustParsePrefix("10.0.1.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"),
+	}
+	if err := generateSetFile(dir, "x-ipv4.nft", "x4", "ipv4_addr", prefixes); err != nil {
+		t.Fatalf("generateSetFile: %v", err)
+	}
+	got := readGen(t, dir, "x-ipv4.nft")
+	if !strings.Contains(got, "10.0.0.0-10.0.1.255") {
+		t.Errorf("contiguous prefixes should merge into a range:\n%s", got)
+	}
+	if strings.Contains(got, "10.0.1.0/24") {
+		t.Errorf("merged prefix should not also appear separately:\n%s", got)
+	}
+	if !strings.Contains(got, "192.0.2.0/24") {
+		t.Errorf("non-adjacent prefix should stay a CIDR:\n%s", got)
+	}
+	if n := CountMergedPrefixes(prefixes); n != 2 {
+		t.Errorf("CountMergedPrefixes = %d, want 2 (must match what was rendered)", n)
+	}
+}

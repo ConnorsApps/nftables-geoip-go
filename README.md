@@ -32,6 +32,7 @@ Only `OutputDir` and `MaxMindLicenseKey` are required; `New` defaults every othe
 | `OutputDir` | `-out` / `GEOIP_OUTPUT_DIR` | `.` | output directory |
 | `TrustedCountries` | `-countries` / `GEOIP_COUNTRIES` | a default set | ISO alpha-2 codes for the "interesting" maps |
 | `Providers` | `-providers` / `GEOIP_PROVIDERS` | `all` | `aws,gcp,digitalocean,azure` \| `all` \| `none` |
+| `CIDRSets` | `-cidr-sets` / `GEOIP_CIDR_SETS` | `none` | plain membership sets: `cloudflare` \| `all` \| `none` |
 | `SkipValidate` | `-skip-validate` / `GEOIP_SKIP_VALIDATE` | lib `false`, CLI `true` | skip `nft -c` check and reload |
 | `NFTablesConfPath` | `-nftables-conf` / `GEOIP_NFTABLES_CONF` | `/etc/nftables.conf` | config used for validation |
 | `IncludeDir` | `-include-dir` / `GEOIP_INCLUDE_DIR` | `OutputDir` | include prefix rewritten during validation |
@@ -66,6 +67,35 @@ type Provider interface {
 }
 ```
 
+### CIDR sets
+
+`Config.Providers` fetches ranges in order to *mark* them, so a later rule can drop
+them. `Config.CIDRSets` is the other half: ranges rendered as a plain nftables set,
+matched by membership, for ranges you want to recognise rather than block.
+
+```go
+geoip.Config{
+    CIDRSets: []cidrset.Source{cidrset.Cloudflare{}},
+}
+```
+
+Source `cloudflare` renders `cloudflare-ipv4.nft` holding `set cloudflare4` and
+`cloudflare-ipv6.nft` holding `set cloudflare6`, so a rule can say:
+
+```nft
+ip saddr @cloudflare4 accept
+```
+
+Implement `cidrset.Source` (same shape as `datacenter.Provider`) for your own.
+
+Unlike datacenter providers, these are **opt-in and have no default**, because each
+configured source becomes a hard dependency of every sync: if a source returns nothing,
+the sanity checks reject the whole sync and the previous files stay installed. That is
+deliberate — an allow-set does not fail safe when it empties. A rule shaped like
+`ip saddr != @cloudflare4 drop` matches *everything* the moment the set has no
+elements, so a dark feed would take the protected service offline rather than merely
+lose an exemption.
+
 ## Generated files
 
 | File | Contents |
@@ -73,7 +103,8 @@ type Provider interface {
 | `geoip-def-all.nft` | all country `define`s, continent numerics, `continent_code` map |
 | `geoip-def-<continent>.nft` | per-continent country `define`s |
 | `geoip-ipv4-interesting.nft` / `geoip-ipv6-interesting.nft` | CIDR → country-mark maps, filtered to `TrustedCountries` |
-| `datacenter-ipv4.nft` / `datacenter-ipv6.nft` | cloud-provider CIDR sets |
+| `datacenter-ipv4.nft` / `datacenter-ipv6.nft` | cloud-provider CIDR → mark maps |
+| `<name>-ipv4.nft` / `<name>-ipv6.nft` | plain membership sets from `CIDRSets`, e.g. `cloudflare4` / `cloudflare6` |
 
 Country marks are the ISO 3166-1 numeric code (US → 840); continent marks are 1–6
 (africa, asia, europe, americas, oceania, antarctica).

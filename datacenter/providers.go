@@ -11,6 +11,8 @@ import (
 	"net/netip"
 	"regexp"
 	"sort"
+
+	"github.com/ConnorsApps/nftables-geoip-go/internal/fetch"
 )
 
 const (
@@ -28,7 +30,7 @@ type AWS struct{}
 func (AWS) Name() string { return "aws" }
 
 func (AWS) Fetch(ctx context.Context, client *http.Client) (v4, v6 []netip.Prefix, err error) {
-	body, err := fetchBytes(ctx, client, awsURL)
+	body, err := fetch.Bytes(ctx, client, awsURL)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -67,7 +69,7 @@ type GCP struct{}
 func (GCP) Name() string { return "gcp" }
 
 func (GCP) Fetch(ctx context.Context, client *http.Client) (v4, v6 []netip.Prefix, err error) {
-	body, err := fetchBytes(ctx, client, gcpURL)
+	body, err := fetch.Bytes(ctx, client, gcpURL)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -106,7 +108,7 @@ type DigitalOcean struct{}
 func (DigitalOcean) Name() string { return "digitalocean" }
 
 func (DigitalOcean) Fetch(ctx context.Context, client *http.Client) (v4, v6 []netip.Prefix, err error) {
-	body, err := fetchBytes(ctx, client, doURL)
+	body, err := fetch.Bytes(ctx, client, doURL)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -150,7 +152,7 @@ type Azure struct{}
 func (Azure) Name() string { return "azure" }
 
 func (Azure) Fetch(ctx context.Context, client *http.Client) (v4, v6 []netip.Prefix, err error) {
-	pageBody, err := fetchBytes(ctx, client, azureDownloadPage)
+	pageBody, err := fetch.Bytes(ctx, client, azureDownloadPage)
 	if err != nil {
 		return nil, nil, fmt.Errorf("fetch azure download page: %w", err)
 	}
@@ -160,7 +162,7 @@ func (Azure) Fetch(ctx context.Context, client *http.Client) (v4, v6 []netip.Pre
 		return nil, nil, fmt.Errorf("azure ServiceTags URL not found on download page")
 	}
 
-	body, err := fetchBytes(ctx, client, string(match))
+	body, err := fetch.Bytes(ctx, client, string(match))
 	if err != nil {
 		return nil, nil, fmt.Errorf("fetch azure service tags: %w", err)
 	}
@@ -195,25 +197,6 @@ func parseAzureServiceTags(body []byte) (v4, v6 []netip.Prefix, err error) {
 		}
 	}
 	return v4, v6, nil
-}
-
-func fetchBytes(ctx context.Context, client *http.Client, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	// Some endpoints (notably the Microsoft download page) reject the default Go user
-	// agent, so identify ourselves explicitly.
-	req.Header.Set("User-Agent", "nftables-geoip-go/1 (+https://github.com/ConnorsApps/nftables-geoip-go)")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
-	}
-	return io.ReadAll(resp.Body)
 }
 
 // AggregateBlocks sorts and removes covered/duplicate blocks. Overlaps between

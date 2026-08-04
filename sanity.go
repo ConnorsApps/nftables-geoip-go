@@ -21,9 +21,14 @@ const regressionThreshold = 0.90
 // set. Instead it relies on two self-scaling checks — the regression guard against the
 // last good install, and trusted-country presence — plus a total-failure guard on the
 // datacenter fetch.
+// cidrSetCount is the number of elements a cidrset.Set would render, per address
+// family. Counts are post-merge, matching what generateSetFile actually writes.
+type cidrSetCount struct{ v4, v6 int }
+
 func runSanityChecks(
 	destDir string,
 	datacenterByProvider map[string]int,
+	cidrSetCounts map[string]cidrSetCount,
 	v4InterestingCount, v6InterestingCount int,
 	trustedAlpha2 map[string]bool,
 	v4Blocks, v6Blocks []country.Block,
@@ -35,6 +40,34 @@ func runSanityChecks(
 	for provider, count := range datacenterByProvider {
 		if count == 0 {
 			return fmt.Errorf("datacenter provider %s returned 0 CIDRs (total fetch failure for this provider?)", provider)
+		}
+	}
+
+	// Empty-set guard. An allow-set does not fail safe when it empties: a rule shaped
+	// like `ip saddr != @cloudflare4 drop` matches *everything* once the set has no
+	// elements, so a dark feed would take the protected service offline rather than
+	// merely lose an exemption. Refuse the whole sync instead, which leaves the last
+	// known-good file installed.
+	for name, c := range cidrSetCounts {
+		if c.v4+c.v6 == 0 {
+			return fmt.Errorf("cidr set %s returned 0 CIDRs (total fetch failure for this source?)", name)
+		}
+		// Per-family regression: a source that still publishes IPv4 but has silently
+		// stopped publishing IPv6 would pass the total check above while emptying the
+		// v6 set. No percentage threshold here — these lists are tens of entries, where
+		// a legitimate edit is a large fraction of the whole.
+		for _, f := range []struct {
+			family string
+			count  int
+		}{{"ipv4", c.v4}, {"ipv6", c.v6}} {
+			path := filepath.Join(destDir, name+"-"+f.family+".nft")
+			existing, err := nftables.CountSetElements(path)
+			if err != nil {
+				return fmt.Errorf("count existing elements in %s: %w", path, err)
+			}
+			if existing > 0 && f.count == 0 {
+				return fmt.Errorf("cidr set %s: %s went from %d elements to 0 - partial feed?", name, f.family, existing)
+			}
 		}
 	}
 
