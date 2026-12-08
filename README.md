@@ -105,6 +105,7 @@ lose an exemption.
 | `geoip-ipv4-interesting.nft` / `geoip-ipv6-interesting.nft` | CIDR → country-mark maps, filtered to `TrustedCountries` |
 | `datacenter-ipv4.nft` / `datacenter-ipv6.nft` | cloud-provider CIDR → mark maps |
 | `<name>-ipv4.nft` / `<name>-ipv6.nft` | plain membership sets from `CIDRSets`, e.g. `cloudflare4` / `cloudflare6` |
+| `ipdb/asn.mmdb` / `ipdb/country.mmdb` | raw GeoLite2 ASN and Country databases, refreshed atomically every sync after the nft install (a failed download fails the sync but not the firewall update); paths via `geoip.IPDBPaths(outputDir)` |
 
 Country marks are the ISO 3166-1 numeric code (US → 840); continent marks are 1–6
 (africa, asia, europe, americas, oceania, antarctica).
@@ -140,5 +141,5 @@ Downstream chains match `meta mark` against the `$<country>` / `$<continent>` de
 
 ## Data sources
 
-- MaxMind GeoLite2 Country CSV (`MAXMIND_LICENSE_KEY` required)
+- MaxMind GeoLite2 Country CSV, plus the GeoLite2 ASN and Country `.mmdb` editions (`MAXMIND_LICENSE_KEY` required)
 - AWS `ip-ranges.json`, GCP `cloud.json`, DigitalOcean geo CSV, Azure ServiceTags

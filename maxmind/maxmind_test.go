@@ -1,8 +1,10 @@
 package maxmind
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"net/http"
@@ -184,5 +186,38 @@ func TestContinentNameByMaxMindCode(t *testing.T) {
 		if got := continentNameByMaxMindCode[code]; got != want {
 			t.Errorf("continentNameByMaxMindCode[%q] = %q, want %q", code, got, want)
 		}
+	}
+}
+
+func TestExtractMMDB(t *testing.T) {
+	tgz := func(name, body string) []byte {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(body))})
+		tw.Write([]byte(body))
+		tw.Close()
+		gz.Close()
+		return buf.Bytes()
+	}
+	valid := "data\xab\xcd\xefMaxMind.com{}"
+
+	cases := []struct {
+		name string
+		in   []byte
+		want string // empty: expect an error
+	}{
+		{"valid", tgz("GeoLite2-ASN_20240101/GeoLite2-ASN.mmdb", valid), valid},
+		{"no mmdb entry", tgz("GeoLite2-ASN_20240101/LICENSE.txt", valid), ""},
+		{"no metadata marker", tgz("x/db.mmdb", "<html>error</html>"), ""},
+		{"not gzip", []byte("not gzip"), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ExtractMMDB(tc.in)
+			if (err == nil) != (tc.want != "") || string(got) != tc.want {
+				t.Errorf("ExtractMMDB = %q, %v; want %q", got, err, tc.want)
+			}
+		})
 	}
 }

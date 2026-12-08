@@ -1,8 +1,10 @@
 package geoip
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
@@ -58,6 +60,22 @@ func buildTestMaxMindZip(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
+// testMMDBTarGz mimics a MaxMind .mmdb tar.gz; the body is the edition id plus the metadata marker.
+func testMMDBTarGz(t *testing.T, edition string) []byte {
+	t.Helper()
+	db := []byte(edition + "\xab\xcd\xefMaxMind.com{}")
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: edition + "_20240101/" + edition + ".mmdb", Mode: 0644, Size: int64(len(db))}); err != nil {
+		t.Fatal(err)
+	}
+	tw.Write(db)
+	tw.Close()
+	gz.Close()
+	return buf.Bytes()
+}
+
 func TestSync_EndToEnd(t *testing.T) {
 	zipBytes := buildTestMaxMindZip(t)
 
@@ -66,6 +84,8 @@ func TestSync_EndToEnd(t *testing.T) {
 	awsJSON := `{"prefixes":[{"ip_prefix":"13.34.0.0/16"},{"ip_prefix":"15.230.0.0/16"}],"ipv6_prefixes":[{"ipv6_prefix":"2600:1f00::/24"}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Query().Get("suffix") == "tar.gz":
+			w.Write(testMMDBTarGz(t, r.URL.Query().Get("edition_id")))
 		case strings.Contains(r.URL.RawQuery, "geoip_download"), strings.Contains(r.URL.Path, "geoip_download"):
 			w.Write(zipBytes)
 		case strings.Contains(r.URL.Path, "aws"):
@@ -108,6 +128,17 @@ func TestSync_EndToEnd(t *testing.T) {
 		}
 	}
 
+	// Raw databases land in ipdb/ (one per edition) with no temp files left behind.
+	asn, cty := IPDBPaths(outDir)
+	for path, edition := range map[string]string{asn: "GeoLite2-ASN", cty: "GeoLite2-Country"} {
+		if got, err := os.ReadFile(path); err != nil || !strings.HasPrefix(string(got), edition) {
+			t.Errorf("%s = %q, %v; want %s database", path, got, err, edition)
+		}
+	}
+	if tmp, _ := filepath.Glob(filepath.Join(outDir, "ipdb", "*.tmp")); len(tmp) > 0 {
+		t.Errorf("leftover temp files: %v", tmp)
+	}
+
 	// Trusted-country blocks made it into the interesting maps.
 	v4 := readFile(t, outDir, "geoip-ipv4-interesting.nft")
 	if !strings.Contains(v4, "10.0.0.0/8 : $US") || !strings.Contains(v4, "2.16.0.0/24 : $DE") {
@@ -127,6 +158,8 @@ func TestSync_AllowedDatacenterProviderGetsOwnMark(t *testing.T) {
 	awsJSON := `{"prefixes":[{"ip_prefix":"13.34.0.0/16"}],"ipv6_prefixes":[]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Query().Get("suffix") == "tar.gz":
+			w.Write(testMMDBTarGz(t, r.URL.Query().Get("edition_id")))
 		case strings.Contains(r.URL.RawQuery, "geoip_download"), strings.Contains(r.URL.Path, "geoip_download"):
 			w.Write(zipBytes)
 		case strings.Contains(r.URL.Path, "aws"):

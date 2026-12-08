@@ -145,7 +145,7 @@ func (s *Syncer) validateConfig() error {
 	return nil
 }
 
-// Sync runs one full download → validate → install cycle.
+// Sync runs one full download → validate → install cycle, then refreshes the raw .mmdb files (see IPDBPaths).
 func (s *Syncer) Sync(ctx context.Context) (err error) {
 	ctx, end := s.span(ctx, "geoip.sync")
 	defer func() { end(err) }()
@@ -257,6 +257,10 @@ func (s *Syncer) doSync(ctx context.Context) error {
 		StartSpan:        s.startSpan,
 	}); err != nil {
 		return fmt.Errorf("validate/install: %w", err)
+	}
+
+	if err := s.syncIPDB(ctx); err != nil {
+		return fmt.Errorf("ipdb: %w", err)
 	}
 
 	s.log.Info("geoip: sync complete",

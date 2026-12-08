@@ -4,8 +4,10 @@
 package maxmind
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/csv"
 	"fmt"
@@ -65,30 +67,97 @@ func Fetch(ctx context.Context, client *http.Client, licenseKey string, hook Spa
 	ctx, end := callSpan(ctx, hook, "maxmind.fetch")
 	defer func() { end(err) }()
 
-	url := fmt.Sprintf(urlTemplate, licenseKey)
+	body, err := download(ctx, client, fmt.Sprintf(urlTemplate, licenseKey), licenseKey)
+	if err != nil {
+		return Result{}, err
+	}
 
+	return Parse(body)
+}
+
+// download GETs url (which embeds licenseKey) and returns the body, redacting the key from errors.
+func download(ctx context.Context, client *http.Client, url, licenseKey string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return Result{}, redactKey(fmt.Errorf("build maxmind request: %w", err), licenseKey)
+		return nil, redactKey(fmt.Errorf("build maxmind request: %w", err), licenseKey)
 	}
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return Result{}, redactKey(fmt.Errorf("download maxmind: %w", err), licenseKey)
+		return nil, redactKey(fmt.Errorf("download maxmind: %w", err), licenseKey)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return Result{}, fmt.Errorf("maxmind download returned %d", resp.StatusCode)
+		return nil, fmt.Errorf("maxmind download returned %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return Result{}, fmt.Errorf("read maxmind body: %w", err)
+		return nil, fmt.Errorf("read maxmind body: %w", err)
 	}
+	return body, nil
+}
 
-	return Parse(body)
+// Editions of the binary GeoLite2 databases served as tar.gz, for FetchDB.
+const (
+	EditionASN     = "GeoLite2-ASN"
+	EditionCountry = "GeoLite2-Country"
+)
+
+const (
+	dbURLTemplate = "https://download.maxmind.com/app/geoip_download?edition_id=%s&license_key=%s&suffix=tar.gz"
+	maxDBSize     = 256 << 20
+	// Every MaxMind DB ends with this metadata marker; a cheap guard against installing an error page.
+	mmdbMarker = "\xab\xcd\xefMaxMind.com"
+)
+
+// FetchDB downloads one binary GeoLite2 edition (EditionASN, EditionCountry) and returns the
+// raw .mmdb file. hook is optional and records a "maxmind.fetch_db" span.
+func FetchDB(ctx context.Context, client *http.Client, licenseKey, edition string, hook SpanHook) (db []byte, err error) {
+	ctx, end := callSpan(ctx, hook, "maxmind.fetch_db")
+	defer func() { end(err) }()
+
+	body, err := download(ctx, client, fmt.Sprintf(dbURLTemplate, edition, licenseKey), licenseKey)
+	if err != nil {
+		return nil, err
+	}
+	return ExtractMMDB(body)
+}
+
+// ExtractMMDB returns the .mmdb entry of a MaxMind tar.gz bundle.
+func ExtractMMDB(tgz []byte) ([]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(tgz))
+	if err != nil {
+		return nil, fmt.Errorf("open maxmind tar.gz: %w", err)
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil, fmt.Errorf("no .mmdb entry in maxmind tar.gz")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read maxmind tar.gz: %w", err)
+		}
+		if h.Typeflag != tar.TypeReg || !strings.HasSuffix(h.Name, ".mmdb") {
+			continue
+		}
+		db, err := io.ReadAll(io.LimitReader(tr, maxDBSize+1))
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", h.Name, err)
+		}
+		if len(db) > maxDBSize {
+			return nil, fmt.Errorf("%s exceeds %d bytes", h.Name, maxDBSize)
+		}
+		if !bytes.Contains(db[max(0, len(db)-128<<10):], []byte(mmdbMarker)) {
+			return nil, fmt.Errorf("%s has no MaxMind DB metadata", h.Name)
+		}
+		return db, nil
+	}
 }
 
 // Parse parses the GeoLite2 Country CSV ZIP bundle from raw bytes. Split out from
